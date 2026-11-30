@@ -123,7 +123,8 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   them via a top-level `sources:` map (`Config.Sources`); user entries win
   on a name collision. Presets compose recursively (`go-lint` and `go-vendored`
   reference `go`); cycles and unknown preset-shaped names are caught in
-  `expandSources`. Anything containing a glob metacharacter or path
+  `expandSources`, which expands a preset shared by several others only
+  once. Anything containing a glob metacharacter or path
   separator is treated as a literal pattern, so `go.mod` / `*.go` work as
   before.
 - **`flatten:`** (top-level or per-include) lists YAML files whose tasks
