@@ -208,7 +208,12 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   YAML files), nested namespaces are colon-joined
   (`parent:child:grandchild`), and dotenv files dedupe globally via
   `seenDotenv`. `Namespaces` map keys are absolute dirs and are used by
-  namespace-aware task name resolution.
+  namespace-aware task name resolution. A flatten file already merged
+  during the current load of a namespace is skipped when flattened there
+  again (the `merged` set threaded through `loadFlatten`), but only if
+  nothing below it loaded an include: flatten merges are first-wins,
+  include merges are not (see
+  `TestRepeatedFlattenStillReloadsIncludesBelowIt`).
 - **Adding a shell call**: route it through `Runner.ShellRunner` so tests
   can intercept it. Tag it with the right `ShellCommandKind` (`Task`,
   `Precondition`, or `Var`).

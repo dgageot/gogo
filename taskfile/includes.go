@@ -52,6 +52,7 @@ type includeLoader struct {
 	dotenvVars    map[string]string          // accumulated dotenv variables
 	taskOrigins   map[string]*includedConfig // qualification waits until all tasks are loaded
 	flattenOwners map[string]string          // task name -> first declaring flatten file
+	includeLoads  int                        // includes loaded so far, repeats included
 	loadStack     map[string]struct{}        // absolute file paths currently being loaded (cycle detection)
 }
 
@@ -83,6 +84,7 @@ func (l *includeLoader) load() (*Config, error) {
 	// Process flatten files first (their tasks merge into the root namespace).
 	// Order vs. includes doesn't matter for correctness because both honor
 	// "first defined wins"; the root's own tasks were already loaded at Parse.
+	var merged smallSet[string]
 	for _, p := range l.root.Flatten {
 		if err := l.loadFlatten(flattenRequest{
 			parentDir:   l.rootDir,
@@ -90,7 +92,7 @@ func (l *includeLoader) load() (*Config, error) {
 			path:        p,
 			namespace:   "",
 			ancestorDir: l.rootDir,
-		}); err != nil {
+		}, &merged); err != nil {
 			return nil, err
 		}
 	}
@@ -182,6 +184,7 @@ func (r includeRequest) childDir() (string, error) {
 // loadInclude parses an included task file, loads nested includes and flatten
 // files, then merges it into the root.
 func (l *includeLoader) loadInclude(req includeRequest) error {
+	l.includeLoads++
 	included, err := l.parseInclude(req)
 	if err != nil {
 		return err
@@ -201,6 +204,7 @@ func (l *includeLoader) loadInclude(req includeRequest) error {
 
 	// Process flatten files declared inside this include — their tasks merge
 	// at this include's namespace.
+	var merged smallSet[string]
 	for _, p := range included.Flatten {
 		if err := l.loadFlatten(flattenRequest{
 			parentDir:   included.Dir,
@@ -208,7 +212,7 @@ func (l *includeLoader) loadInclude(req includeRequest) error {
 			path:        p,
 			namespace:   included.Namespace,
 			ancestorDir: included.Dir,
-		}); err != nil {
+		}, &merged); err != nil {
 			return err
 		}
 	}
@@ -293,7 +297,11 @@ type flattenRequest struct {
 
 // loadFlatten parses a flatten YAML file, resolves its nested flatten/includes,
 // then merges its tasks into l.root at the given namespace.
-func (l *includeLoader) loadFlatten(req flattenRequest) error {
+//
+// merged holds the flatten files already merged during this load of the
+// namespace. Files that flatten one shared file would each parse and merge it
+// again, to no effect: everything a flatten file declares is first-wins.
+func (l *includeLoader) loadFlatten(req flattenRequest, merged *smallSet[string]) error {
 	absPath, err := filepath.Abs(resolvePath(req.parentDir, req.path))
 	if err != nil {
 		return fmt.Errorf("resolving flatten %q from %s: %w", req.path, req.parentFile, err)
@@ -301,6 +309,10 @@ func (l *includeLoader) loadFlatten(req flattenRequest) error {
 	if _, onPath := l.loadStack[absPath]; onPath {
 		return fmt.Errorf("cyclic flatten %q detected in %s", req.path, req.parentFile)
 	}
+	if merged.has(absPath) {
+		return nil
+	}
+	includeLoads := l.includeLoads
 	l.loadStack[absPath] = struct{}{}
 	defer l.leaveLoad(absPath)
 
@@ -340,7 +352,7 @@ func (l *includeLoader) loadFlatten(req flattenRequest) error {
 			path:        p,
 			namespace:   req.namespace,
 			ancestorDir: req.ancestorDir,
-		}); err != nil {
+		}, merged); err != nil {
 			return err
 		}
 	}
@@ -356,7 +368,16 @@ func (l *includeLoader) loadFlatten(req flattenRequest) error {
 		}
 	}
 
-	return l.mergeFlattenedTasks(flattened, req.namespace, req.ancestorDir, absPath)
+	if err := l.mergeFlattenedTasks(flattened, req.namespace, req.ancestorDir, absPath); err != nil {
+		return err
+	}
+	// An include below this file is not first-wins: loading it again
+	// overwrites its tasks and its dir's namespace. Such a merge must be
+	// repeated as before, so only an include-free one is remembered.
+	if l.includeLoads == includeLoads {
+		merged.add(absPath)
+	}
+	return nil
 }
 
 func namespaceJoin(prefix, name string) string {
