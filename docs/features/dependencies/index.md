@@ -84,4 +84,4 @@ tasks:
     cmd: go generate ./...
 ```
 
-Here, `generate` runs only once even though both `frontend` and `backend` depend on it.
+Here, `generate` runs only once even though both `frontend` and `backend` depend on it. If it fails, its error is reported once too, not once per task that depends on it.

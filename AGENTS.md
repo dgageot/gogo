@@ -48,9 +48,10 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
     and package comments; `staticcheck` runs all checks.
   - Disabled gocritic checks: `dupImport`, `hugeParam`, `rangeValCopy`,
     `unnamedResult`, `appendAssign`.
-- **Errors**: wrap with `fmt.Errorf("...: %w", err)`. Aggregate parallel
-  errors with `errors.Join` (see `runDeps`). `os.ErrNotExist` is matched
-  with `errors.Is`.
+- **Errors**: wrap with `fmt.Errorf("...: %w", err)`. Aggregate the errors
+  of tasks run in parallel with `joinTaskErrors` (see `runDeps`) rather than
+  `errors.Join`, so a failure shared by several deps is reported once.
+  `os.ErrNotExist` is matched with `errors.Is`.
 - **Concurrency**: prefer `sync.Map` + `sync.Once` for memoization (see
   `taskRun`); use `wg.Go` (Go 1.25+) for fan-out work; always clone slices
   you stash on `ShellCommand.Env` (see `cloneShellCommand` in tests).
