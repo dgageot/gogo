@@ -224,5 +224,7 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   branch in `resolveSecretURI` and a scheme constant in
   `supportedSecretSchemes`.
 - **Editing watch behavior**: source collection is recursive over deps via
-  `collectSources`; remember to `r.ResetRan()` between iterations or the
-  memoized first run will be returned forever.
+  `collectSources`; tasks sharing one source set yield identical groups,
+  which `distinctGroups` collapses so each poll reads them once. Remember to
+  `r.ResetRan()` between iterations or the memoized first run will be
+  returned forever.

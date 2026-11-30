@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -62,6 +63,38 @@ func (r *Runner) collectSources(taskName string, visited map[string]struct{}) []
 	return result
 }
 
+// watchedGroups returns the source groups to poll for a task: its own and
+// its dependencies', each distinct group once.
+func (r *Runner) watchedGroups(taskName string) []dirPatterns {
+	return distinctGroups(r.collectSources(taskName, make(map[string]struct{})))
+}
+
+// distinctGroups drops repeated groups, keeping each first occurrence in
+// order. Tasks commonly share one source set (several tasks using the `go`
+// preset from the same dir), and polling a repeat re-reads the same files
+// only to reach the same answer.
+func distinctGroups(groups []dirPatterns) []dirPatterns {
+	if len(groups) < 2 {
+		return groups
+	}
+	seen := make(map[string]struct{}, len(groups))
+	distinct := make([]dirPatterns, 0, len(groups))
+	var key []byte
+	for _, g := range groups {
+		// Quoting keeps the key unambiguous whatever the patterns contain.
+		key = strconv.AppendQuote(key[:0], g.Dir)
+		for _, pattern := range g.Patterns {
+			key = strconv.AppendQuote(append(key, ' '), pattern)
+		}
+		if _, dup := seen[string(key)]; dup {
+			continue
+		}
+		seen[string(key)] = struct{}{}
+		distinct = append(distinct, g)
+	}
+	return distinct
+}
+
 // multiSourcesChecksum computes a combined checksum across multiple dir/pattern groups.
 func multiSourcesChecksum(groups []dirPatterns) (string, error) {
 	h := sha256.New()
@@ -95,7 +128,7 @@ func (r *Runner) Watch(ctx context.Context, name, cliArgs string, interval time.
 		return err
 	}
 
-	sources := r.collectSources(resolved, make(map[string]struct{}))
+	sources := r.watchedGroups(resolved)
 	if len(sources) == 0 {
 		return fmt.Errorf("task %q has no sources, cannot watch", name)
 	}
