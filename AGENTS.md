@@ -48,9 +48,10 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
     and package comments; `staticcheck` runs all checks.
   - Disabled gocritic checks: `dupImport`, `hugeParam`, `rangeValCopy`,
     `unnamedResult`, `appendAssign`.
-- **Errors**: wrap with `fmt.Errorf("...: %w", err)`. Aggregate parallel
-  errors with `errors.Join` (see `runDeps`). `os.ErrNotExist` is matched
-  with `errors.Is`.
+- **Errors**: wrap with `fmt.Errorf("...: %w", err)`. Aggregate the errors
+  of tasks run in parallel with `joinTaskErrors` (see `runDeps`) rather than
+  `errors.Join`, so a failure shared by several deps is reported once.
+  `os.ErrNotExist` is matched with `errors.Is`.
 - **Concurrency**: prefer `sync.Map` + `sync.Once` for memoization (see
   `taskRun`); use `wg.Go` (Go 1.25+) for fan-out work; always clone slices
   you stash on `ShellCommand.Env` (see `cloneShellCommand` in tests).
@@ -122,7 +123,8 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   them via a top-level `sources:` map (`Config.Sources`); user entries win
   on a name collision. Presets compose recursively (`go-lint` and `go-vendored`
   reference `go`); cycles and unknown preset-shaped names are caught in
-  `expandSources`. Anything containing a glob metacharacter or path
+  `expandSources`, which expands a preset shared by several others only
+  once. Anything containing a glob metacharacter or path
   separator is treated as a literal pattern, so `go.mod` / `*.go` work as
   before.
 - **`flatten:`** (top-level or per-include) lists YAML files whose tasks
@@ -206,7 +208,12 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   YAML files), nested namespaces are colon-joined
   (`parent:child:grandchild`), and dotenv files dedupe globally via
   `seenDotenv`. `Namespaces` map keys are absolute dirs and are used by
-  namespace-aware task name resolution.
+  namespace-aware task name resolution. A flatten file already merged
+  during the current load of a namespace is skipped when flattened there
+  again (the `merged` set threaded through `loadFlatten`), but only if
+  nothing below it loaded an include: flatten merges are first-wins,
+  include merges are not (see
+  `TestRepeatedFlattenStillReloadsIncludesBelowIt`).
 - **Adding a shell call**: route it through `Runner.ShellRunner` so tests
   can intercept it. Tag it with the right `ShellCommandKind` (`Task`,
   `Precondition`, or `Var`).
@@ -224,5 +231,7 @@ The Go toolchain version comes from `go.mod` (`go 1.26.11`). Tests run with
   branch in `resolveSecretURI` and a scheme constant in
   `supportedSecretSchemes`.
 - **Editing watch behavior**: source collection is recursive over deps via
-  `collectSources`; remember to `r.ResetRan()` between iterations or the
-  memoized first run will be returned forever.
+  `collectSources`; tasks sharing one source set yield identical groups,
+  which `distinctGroups` collapses so each poll reads them once. Remember to
+  `r.ResetRan()` between iterations or the memoized first run will be
+  returned forever.

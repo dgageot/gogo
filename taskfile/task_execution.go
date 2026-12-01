@@ -183,7 +183,7 @@ func (r *Runner) runPattern(ctx context.Context, pattern, cliArgs string, parent
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return joinTaskErrors(errs)
 }
 
 // runSubTask is the entry point for `cmds: - task: X` calls. Each sub-task
@@ -486,7 +486,7 @@ func (r *Runner) runDeps(ctx context.Context, deps []Dep, cliArgs string, curren
 	}
 	wg.Wait()
 
-	return errors.Join(errs...)
+	return joinTaskErrors(errs)
 }
 
 // taskDir returns the working directory for a task.

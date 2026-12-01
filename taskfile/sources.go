@@ -42,15 +42,20 @@ func resolveSources(presets map[string]StringList, list []string) ([]string, err
 	}
 	out := make([]string, 0, len(list))
 	seen := make(map[string]struct{})
-	if err := expandSources(presets, list, &out, seen, nil); err != nil {
+	// Presets nest a level or two: a fixed buffer keeps the usual stack off
+	// the heap.
+	var visiting [8]string
+	var expanded smallSet[string]
+	if err := expandSources(presets, list, &out, seen, visiting[:0], &expanded); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
 // expandSources is the recursive worker behind resolveSources. The visiting
-// stack tracks preset names currently being expanded so we can report cycles.
-func expandSources(presets map[string]StringList, list []string, out *[]string, seen map[string]struct{}, visiting []string) error {
+// stack tracks preset names currently being expanded so we can report cycles;
+// expanded holds the presets that are done.
+func expandSources(presets map[string]StringList, list []string, out *[]string, seen map[string]struct{}, visiting []string, expanded *smallSet[string]) error {
 	for _, entry := range list {
 		if entry == "" {
 			continue
@@ -67,12 +72,19 @@ func expandSources(presets map[string]StringList, list []string, out *[]string, 
 			appendUnique(out, seen, entry)
 			continue
 		}
+		// An expanded preset has nothing left to add. Walking it again would
+		// visit a preset shared by others once per path leading to it, which
+		// doubles with every level of sharing.
+		if expanded.has(entry) {
+			continue
+		}
 		if slices.Contains(visiting, entry) {
 			return fmt.Errorf("cyclic source preset %q (chain: %s)", entry, strings.Join(append(visiting, entry), " -> "))
 		}
-		if err := expandSources(presets, []string(preset), out, seen, append(visiting, entry)); err != nil {
+		if err := expandSources(presets, []string(preset), out, seen, append(visiting, entry), expanded); err != nil {
 			return err
 		}
+		expanded.add(entry)
 	}
 	return nil
 }

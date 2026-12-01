@@ -1,9 +1,12 @@
 package taskfile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +87,83 @@ func TestResolveSourcesCycleIsRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cyclic source preset")
 	assert.Contains(t, err.Error(), "a -> b -> a")
+}
+
+func TestResolveSourcesPresetSharedByOthersKeepsFirstSeenOrder(t *testing.T) {
+	presets := map[string]StringList{
+		"api":    {"shared", "api/*.go"},
+		"web":    {"shared", "web/*.ts"},
+		"shared": {"proto/*.proto", "go.mod"},
+	}
+
+	got, err := resolveSources(presets, []string{"api", "web", "shared"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"proto/*.proto", "go.mod", "api/*.go", "web/*.ts"}, got)
+}
+
+func TestResolveSourcesDeeplySharedPresetsAreExpandedOnce(t *testing.T) {
+	// Each preset names the next one twice. Walking every path to the last
+	// preset would take 2^64 steps.
+	const depth = 64
+	presets := map[string]StringList{fmt.Sprintf("p%d", depth): {"*.go"}}
+	for i := range depth {
+		next := fmt.Sprintf("p%d", i+1)
+		presets[fmt.Sprintf("p%d", i)] = StringList{next, next}
+	}
+
+	var got []string
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		got, err = resolveSources(presets, []string{"p0"})
+	}()
+
+	select {
+	case <-done:
+		require.NoError(t, err)
+		assert.Equal(t, []string{"*.go"}, got)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "shared presets are expanded once per path")
+	}
+}
+
+func TestResolveSourcesCycleIsRejectedAfterSharedPresetWasExpanded(t *testing.T) {
+	presets := map[string]StringList{
+		"api":    {"shared"},
+		"web":    {"shared", "assets"},
+		"assets": {"web"},
+		"shared": {"go.mod"},
+	}
+
+	_, err := resolveSources(presets, []string{"api", "web"})
+
+	require.EqualError(t, err, `cyclic source preset "web" (chain: web -> assets -> web)`)
+}
+
+func TestResolveSourcesSelfReferencingPresetIsRejected(t *testing.T) {
+	_, err := resolveSources(map[string]StringList{"a": {"*.go", "a"}}, []string{"a"})
+
+	require.EqualError(t, err, `cyclic source preset "a" (chain: a -> a)`)
+}
+
+func TestResolveSourcesReportsCycleBelowManyNestedPresets(t *testing.T) {
+	// Deeper than the usual nesting, to cover long chains too.
+	const depth = 20
+	presets := map[string]StringList{fmt.Sprintf("p%d", depth): {"p0"}}
+	chain := make([]string, 0, depth+2)
+	for i := range depth {
+		presets[fmt.Sprintf("p%d", i)] = StringList{fmt.Sprintf("p%d", i+1)}
+	}
+	for i := range depth + 1 {
+		chain = append(chain, fmt.Sprintf("p%d", i))
+	}
+	chain = append(chain, "p0")
+
+	_, err := resolveSources(presets, []string{"p0"})
+
+	require.EqualError(t, err, `cyclic source preset "p0" (chain: `+strings.Join(chain, " -> ")+`)`)
 }
 
 func TestResolveSourcesEmptyEntriesSkipped(t *testing.T) {
