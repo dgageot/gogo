@@ -114,44 +114,55 @@ tasks:
 }
 
 func TestLoadWithIncludesRejectsOpSyntaxInVars(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gogo.yaml"), []byte(`version: "1"
-vars:
+	for _, tc := range []struct {
+		scope string
+		files map[string]string
+	}{
+		{
+			scope: "root vars",
+			files: map[string]string{"gogo.yaml": `vars:
   TOKEN: op://vault/item/field
-tasks:
-  test:
-    cmd: true
-`), 0o644))
-
-	_, err := LoadWithIncludes(dir)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `variable "TOKEN"`)
-	assert.Contains(t, err.Error(), "only supported in env")
-}
-
-func TestLoadWithIncludesRejectsOpSyntaxInNamespacedVars(t *testing.T) {
-	// A var declared in an included gogo.yaml lands in NamespaceVars, not
-	// the root Vars map. It must still be rejected: vars never flow through
-	// op run, so an op:// URI there would leak verbatim into commands.
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"gogo.yaml": `version: "1"
-includes: [cli]
+`},
+		},
+		{
+			scope: `namespace "cli" vars`,
+			files: map[string]string{
+				"gogo.yaml": "includes: [cli]\n",
+				"cli/gogo.yaml": `vars:
+  TOKEN: op://vault/item/field
 `,
-		"cli/gogo.yaml": `version: "1"
-vars:
-  TOKEN: op://vault/item/field
-tasks:
+			},
+		},
+		{
+			scope: `task "build" vars`,
+			files: map[string]string{"gogo.yaml": `tasks:
   build:
+    vars:
+      TOKEN: {sh: op://vault/item/field}
+`},
+		},
+		{
+			scope: `task "build" call-site vars`,
+			files: map[string]string{"gogo.yaml": `tasks:
+  build:
+    cmds:
+      - task: child
+        vars:
+          TOKEN: op://vault/item/field
+  child:
     cmd: true
-`,
-	})
+`},
+		},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
 
-	_, err := LoadWithIncludes(dir)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `namespace "cli" vars`)
-	assert.Contains(t, err.Error(), `variable "TOKEN"`)
-	assert.Contains(t, err.Error(), "only supported in env")
+			_, err := LoadWithIncludes(dir)
+			require.ErrorContains(t, err, tc.scope+`: variable "TOKEN"`)
+			assert.ErrorContains(t, err, "only supported in env")
+		})
+	}
 }
 
 func TestSecretsOpPassThroughTriggersOpRun(t *testing.T) {
