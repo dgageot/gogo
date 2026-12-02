@@ -84,17 +84,14 @@ func TestLoadDotenvFilesDeduplication(t *testing.T) {
 }
 
 func TestLoadDotenvFilesHomeTilde(t *testing.T) {
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeFiles(t, home, map[string]string{".env": "TILDE_KEY=tilde_value\n"})
 
-	path := filepath.Join(home, ".gogo-test-dotenv")
-	require.NoError(t, os.WriteFile(path, []byte("TILDE_KEY=tilde_value\n"), 0o644))
-	t.Cleanup(func() { os.Remove(path) })
-
-	seen := make(map[string]struct{})
-	env, err := loadDotenvFiles("/unused", []string{"~/.gogo-test-dotenv"}, seen)
+	env, err := loadDotenvFiles(t.TempDir(), []string{"~/.env"}, make(map[string]struct{}))
 	require.NoError(t, err)
-	assert.Equal(t, "tilde_value", env["TILDE_KEY"])
+	assert.Equal(t, map[string]string{"TILDE_KEY": "tilde_value"}, env)
 }
 
 func TestLoadDotenvFilesSkipsMissing(t *testing.T) {
