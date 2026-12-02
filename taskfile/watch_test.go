@@ -2,6 +2,7 @@ package taskfile
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,20 +164,8 @@ func TestWatchDetectsEditToSourcesSharedByDeps(t *testing.T) {
 		"build": {Sources: StringList{"*.txt"}, Cmds: []Cmd{{Cmd: "build"}}},
 		"test":  {Sources: StringList{"*.txt"}},
 	}}, dir)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	calls := 0
-	r.ShellRunner = &fakeShellRunner{runFunc: func(ShellCommand) error {
-		calls++
-		if calls == 1 {
-			return os.WriteFile(filepath.Join(dir, "input.txt"), []byte("edited during build"), 0o644)
-		}
-		cancel()
-		return nil
-	}}
 
-	require.ErrorIs(t, r.Watch(ctx, "dev", "", minWatchInterval), context.Canceled)
-	assert.Equal(t, 2, calls)
+	assert.Equal(t, []string{"build", "build"}, watchWithEdit(t, r, "dev", filepath.Join(dir, "input.txt")))
 }
 
 func TestWatchStopsOnContextCancel(t *testing.T) {
@@ -225,31 +214,56 @@ func TestWatchNoSourcesInDeps(t *testing.T) {
 	require.EqualError(t, err, `task "build" has no sources, cannot watch`)
 }
 
-func TestWatchWritesRunErrorsToInjectedStderr(t *testing.T) {
+func TestWatchRetriesAfterRunErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{"main.go": "package main"})
-		tf := &Config{
-			Dir: dir,
-			Tasks: map[string]Task{
-				"build": {
-					Sources: StringList{"*.go"},
-					Cmds:    []Cmd{{Cmd: "false"}},
-				},
-			},
-			DotenvVars: make(map[string]string),
-		}
-
-		runner := newTestRunner(t, tf, dir)
+		writeFiles(t, dir, map[string]string{"input.txt": "original"})
+		runner := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
+			"build": {Sources: StringList{"input.txt"}, Cmds: []Cmd{{Cmd: "build"}}},
+		}}, dir)
 		var stderr strings.Builder
 		runner.IO.Stderr = &stderr
+		calls := 0
+		runner.ShellRunner = &fakeShellRunner{runFunc: func(ShellCommand) error {
+			calls++
+			switch calls {
+			case 1:
+				writeFiles(t, dir, map[string]string{"input.txt": "first edit"})
+				return errors.New("initial build failed")
+			case 2:
+				writeFiles(t, dir, map[string]string{"input.txt": "second edit"})
+				return errors.New("rebuild failed")
+			default:
+				return nil
+			}
+		}}
 
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		// Allow more polls than edits to also check that unchanged files don't trigger a retry.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*minWatchInterval)
+		defer cancel()
+		require.ErrorIs(t, runner.Watch(ctx, "build", "", minWatchInterval), context.DeadlineExceeded)
+		assert.Equal(t, 3, calls)
+		assert.Equal(t, 2, strings.Count(stderr.String(), "sources changed, re-running"))
+		assert.Contains(t, stderr.String(), `task "build": initial build failed`)
+		assert.Contains(t, stderr.String(), `task "build": rebuild failed`)
+	})
+}
+
+func TestWatchRejectsInvalidSourceGlob(t *testing.T) {
+	dir := t.TempDir()
+	runner := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
+		"build": {Sources: StringList{"[invalid"}, Cmds: []Cmd{{Cmd: "build"}}},
+	}}, dir)
+	execs := captureExecs(runner)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), minWatchInterval)
 		defer cancel()
 
-		err := runner.Watch(ctx, "build", "", 50*time.Millisecond)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Contains(t, stderr.String(), `task "build"`)
+		err := runner.Watch(ctx, "build", "", minWatchInterval)
+		require.ErrorIs(t, err, filepath.ErrBadPattern)
+		require.ErrorContains(t, err, "computing sources checksum")
+		assert.Empty(t, *execs)
 	})
 }
 
@@ -259,19 +273,8 @@ func TestWatchDetectsEditDuringInitialBuild(t *testing.T) {
 	r := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
 		"build": {Sources: StringList{"*.txt"}, Cmds: []Cmd{{Cmd: "build"}}},
 	}}, dir)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	calls := 0
-	r.ShellRunner = &fakeShellRunner{runFunc: func(ShellCommand) error {
-		calls++
-		if calls == 1 {
-			return os.WriteFile(filepath.Join(dir, "input.txt"), []byte("edited during build"), 0o644)
-		}
-		cancel()
-		return nil
-	}}
-	require.ErrorIs(t, r.Watch(ctx, "build", "", minWatchInterval), context.Canceled)
-	assert.Equal(t, 2, calls)
+
+	assert.Equal(t, []string{"build", "build"}, watchWithEdit(t, r, "build", filepath.Join(dir, "input.txt")))
 }
 
 func TestWatchCollectsResolvedDependencySources(t *testing.T) {
@@ -319,21 +322,8 @@ func TestWatchDetectsAbsoluteRecursiveSources(t *testing.T) {
 	r := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
 		"build": {Sources: StringList{filepath.Join(sources, "**", "*.txt")}, Cmds: []Cmd{{Cmd: "build"}}},
 	}}, dir)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	calls := 0
-	r.ShellRunner = &fakeShellRunner{runFunc: func(ShellCommand) error {
-		calls++
-		if calls == 1 {
-			writeFiles(t, sources, map[string]string{"sub/input.txt": "changed"})
-		} else {
-			cancel()
-		}
-		return nil
-	}}
 
-	require.ErrorIs(t, r.Watch(ctx, "build", "", 10*time.Millisecond), context.Canceled)
-	assert.Equal(t, 2, calls)
+	assert.Equal(t, []string{"build", "build"}, watchWithEdit(t, r, "build", filepath.Join(sources, "sub", "input.txt")))
 }
 
 func TestWatchPreservesExplicitRootTaskFromIncludedProject(t *testing.T) {
@@ -350,18 +340,28 @@ func TestWatchPreservesExplicitRootTaskFromIncludedProject(t *testing.T) {
 		},
 	}, childDir)
 	runner.PreferCwdNamespace = true
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	var tasks []string
-	runner.ShellRunner = &fakeShellRunner{runFunc: func(cmd ShellCommand) error {
-		tasks = append(tasks, cmd.TaskName)
-		if len(tasks) == 1 {
-			return os.WriteFile(filepath.Join(dir, "input.txt"), []byte("edited during build"), 0o644)
-		}
-		cancel()
-		return nil
-	}}
 
-	require.ErrorIs(t, runner.Watch(ctx, filepath.Base(dir)+":build", "", minWatchInterval), context.Canceled)
-	assert.Equal(t, []string{"build", "build"}, tasks)
+	rootTask := filepath.Base(dir) + ":build"
+	assert.Equal(t, []string{"build", "build"}, watchWithEdit(t, runner, rootTask, filepath.Join(dir, "input.txt")))
+}
+
+// watchWithEdit edits a source during the first command and stops on the rerun.
+func watchWithEdit(t *testing.T, r *Runner, name, source string) []string {
+	t.Helper()
+	var tasks []string
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*minWatchInterval)
+		defer cancel()
+		r.ShellRunner = &fakeShellRunner{runFunc: func(cmd ShellCommand) error {
+			tasks = append(tasks, cmd.TaskName)
+			if len(tasks) == 1 {
+				return os.WriteFile(source, []byte("edited during build"), 0o644)
+			}
+			cancel()
+			return nil
+		}}
+
+		require.ErrorIs(t, r.Watch(ctx, name, "", minWatchInterval), context.Canceled)
+	})
+	return tasks
 }
