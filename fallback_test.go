@@ -51,71 +51,41 @@ func only(name string) func(string) (string, error) {
 	}
 }
 
-func TestFallbackRunsTaskWhenTaskfilePresent(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
+func TestFallbackDelegatesArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		file     string
+		args     []string
+		wantTool string
+		wantArgs []string
+	}{
+		{name: "task", file: "Taskfile.yml", args: []string{"build"}, wantTool: "task", wantArgs: []string{"build"}},
+		{name: "mise", file: "mise.toml", args: []string{"build"}, wantTool: "mise", wantArgs: []string{"run", "build"}},
+		{
+			name: "make passes trailing args without a separator", file: "Makefile", wantTool: "make",
+			args: []string{"build", "FOO=bar", "--", "MODE=debug"}, wantArgs: []string{"build", "FOO=bar", "MODE=debug"},
+		},
+		{name: "foreign tool chooses its own default", file: "Taskfile.yml", wantTool: "task"},
+		{
+			name: "task forwards multiple tasks and CLI args", file: "Taskfile.yml", wantTool: "task",
+			args: []string{"build", "test", "--", "-v", "x y"}, wantArgs: []string{"build", "test", "--", "-v", "x y"},
+		},
+		{name: "task list", file: "Taskfile.yml", args: []string{"--list"}, wantTool: "task", wantArgs: []string{"--list"}},
+		{name: "mise list", file: "mise.toml", args: []string{"--list"}, wantTool: "mise", wantArgs: []string{"tasks", "ls"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, tc.file), "")
+			fr := &fakeRun{}
+			withForeignHooks(t, allFound, fr.run)
 
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "task", fr.name)
-	assert.Equal(t, []string{"build"}, fr.argv)
-	assert.Equal(t, dir, fr.dir)
-}
-
-func TestFallbackRunsMise(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "mise.toml"), []byte("[tasks.build]\nrun='true'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "mise", fr.name)
-	assert.Equal(t, []string{"run", "build"}, fr.argv)
-}
-
-func TestFallbackRunsMake(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte("build:\n\t@true\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build", "FOO=bar")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "make", fr.name)
-	// `make` consumes trailing args directly — no `--` separator.
-	assert.Equal(t, []string{"build", "FOO=bar"}, fr.argv)
-}
-
-func TestFallbackDropsDefaultTaskName(t *testing.T) {
-	// `gogo` (no positional) must not splice the arg-parser default
-	// "default" into the foreign argv — the foreign tool picks its own.
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir)
-	require.NoError(t, app.Run(t.Context()))
-	assert.Empty(t, fr.argv)
-}
-
-func TestFallbackForwardsCLIArgs(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build", "--", "-v", "x")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, []string{"build", "--", "-v", "x"}, fr.argv)
+			app, _, _ := newTestApp(t, dir, tc.args...)
+			require.NoError(t, app.Run(t.Context()))
+			assert.Equal(t, tc.wantTool, fr.name)
+			assert.Equal(t, tc.wantArgs, append([]string(nil), fr.argv...))
+			assert.Equal(t, dir, fr.dir)
+		})
+	}
 }
 
 func TestFallbackTaskWinsOverMise(t *testing.T) {
@@ -199,35 +169,6 @@ tasks:
 	assert.False(t, fr.called)
 }
 
-func TestFallbackListRunsTaskWhenTaskfilePresent(t *testing.T) {
-	// `gogo --list` with a Taskfile but no gogo.yaml delegates to
-	// `task --list` so users get one listing UX across both tools.
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "--list")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "task", fr.name)
-	assert.Equal(t, []string{"--list"}, fr.argv)
-	assert.Equal(t, dir, fr.dir)
-}
-
-func TestFallbackListRunsMise(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "mise.toml"), []byte("[tasks.build]\nrun='true'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "--list")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "mise", fr.name)
-	assert.Equal(t, []string{"tasks", "ls"}, fr.argv)
-}
-
 func TestFallbackListSkipsMakefile(t *testing.T) {
 	// `make` has no native task listing, so `gogo --list` must surface
 	// the original "no gogo.yaml" error rather than shelling out.
@@ -275,6 +216,33 @@ func TestFallbackPropagatesError(t *testing.T) {
 
 	app, _, _ := newTestApp(t, dir, "build")
 	require.ErrorIs(t, app.Run(t.Context()), want)
+}
+
+func TestFallbackRunsExternalCommand(t *testing.T) {
+	dir := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	writeFile(t, filepath.Join(dir, "Taskfile.yml"), "version: '3'\n")
+	writeFile(t, filepath.Join(dir, "marker"), "workspace\n")
+	tool := filepath.Join(bin, "task")
+	require.NoError(t, os.WriteFile(tool, []byte(`#!/bin/sh
+read -r workspace < marker || exit 2
+printf '%s\n' "$workspace" >&2
+printf '<%s>\n' "$@"
+if [ "$1" = fail ]; then exit 7; fi
+`), 0o755))
+
+	app, stdout, stderr := newTestApp(t, dir, "build", "--", "two words")
+	require.NoError(t, app.Run(t.Context()))
+	assert.Equal(t, "<build>\n<-->\n<two words>\n", stdout.String())
+	assert.Equal(t, "workspace\n", stderr.String())
+
+	app, _, _ = newTestApp(t, dir, "fail")
+	err := app.Run(t.Context())
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	require.True(t, ok, "expected a wrapped process exit error, got %v", err)
+	assert.Equal(t, 7, exitErr.ExitCode())
+	assert.ErrorContains(t, err, "task:")
 }
 
 func TestFallbackDryRunNeverExecutes(t *testing.T) {
