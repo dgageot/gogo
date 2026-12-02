@@ -51,71 +51,69 @@ func only(name string) func(string) (string, error) {
 	}
 }
 
-func TestFallbackRunsTaskWhenTaskfilePresent(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
+func TestFallbackDelegatesArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file string
+		args []string // passed to gogo
+		want []string // command gogo runs instead
+	}{
+		{
+			name: "task",
+			file: "Taskfile.yml",
+			args: []string{"build"},
+			want: []string{"task", "build"},
+		},
+		{
+			name: "mise",
+			file: "mise.toml",
+			args: []string{"build"},
+			want: []string{"mise", "run", "build"},
+		},
+		{
+			name: "make passes trailing args without a separator",
+			file: "Makefile",
+			args: []string{"build", "FOO=bar", "--", "MODE=debug"},
+			want: []string{"make", "build", "FOO=bar", "MODE=debug"},
+		},
+		{
+			name: "foreign tool chooses its own default",
+			file: "Taskfile.yml",
+			want: []string{"task"},
+		},
+		{
+			name: "task forwards multiple tasks and CLI args",
+			file: "Taskfile.yml",
+			args: []string{"build", "test", "--", "-v", "x y"},
+			want: []string{"task", "build", "test", "--", "-v", "x y"},
+		},
+		// --list goes to the tool's own listing, so users get one listing
+		// UX whichever task file the project uses.
+		{
+			name: "task list",
+			file: "Taskfile.yml",
+			args: []string{"--list"},
+			want: []string{"task", "--list"},
+		},
+		{
+			name: "mise list",
+			file: "mise.toml",
+			args: []string{"--list"},
+			want: []string{"mise", "tasks", "ls"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, tc.file), "")
+			fr := &fakeRun{}
+			withForeignHooks(t, allFound, fr.run)
 
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "task", fr.name)
-	assert.Equal(t, []string{"build"}, fr.argv)
-	assert.Equal(t, dir, fr.dir)
-}
-
-func TestFallbackRunsMise(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "mise.toml"), []byte("[tasks.build]\nrun='true'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "mise", fr.name)
-	assert.Equal(t, []string{"run", "build"}, fr.argv)
-}
-
-func TestFallbackRunsMake(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte("build:\n\t@true\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build", "FOO=bar")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "make", fr.name)
-	// `make` consumes trailing args directly — no `--` separator.
-	assert.Equal(t, []string{"build", "FOO=bar"}, fr.argv)
-}
-
-func TestFallbackDropsDefaultTaskName(t *testing.T) {
-	// `gogo` (no positional) must not splice the arg-parser default
-	// "default" into the foreign argv — the foreign tool picks its own.
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir)
-	require.NoError(t, app.Run(t.Context()))
-	assert.Empty(t, fr.argv)
-}
-
-func TestFallbackForwardsCLIArgs(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "build", "--", "-v", "x")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, []string{"build", "--", "-v", "x"}, fr.argv)
+			app, _, _ := newTestApp(t, dir, tc.args...)
+			require.NoError(t, app.Run(t.Context()))
+			assert.Equal(t, tc.want, append([]string{fr.name}, fr.argv...))
+			assert.Equal(t, dir, fr.dir)
+		})
+	}
 }
 
 func TestFallbackTaskWinsOverMise(t *testing.T) {
@@ -197,35 +195,6 @@ tasks:
 	app, _, _ := newTestApp(t, dir, "--dry", "build")
 	require.NoError(t, app.Run(t.Context()))
 	assert.False(t, fr.called)
-}
-
-func TestFallbackListRunsTaskWhenTaskfilePresent(t *testing.T) {
-	// `gogo --list` with a Taskfile but no gogo.yaml delegates to
-	// `task --list` so users get one listing UX across both tools.
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Taskfile.yml"), []byte("version: '3'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "--list")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "task", fr.name)
-	assert.Equal(t, []string{"--list"}, fr.argv)
-	assert.Equal(t, dir, fr.dir)
-}
-
-func TestFallbackListRunsMise(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "mise.toml"), []byte("[tasks.build]\nrun='true'\n"), 0o644))
-
-	fr := &fakeRun{}
-	withForeignHooks(t, allFound, fr.run)
-
-	app, _, _ := newTestApp(t, dir, "--list")
-	require.NoError(t, app.Run(t.Context()))
-	assert.Equal(t, "mise", fr.name)
-	assert.Equal(t, []string{"tasks", "ls"}, fr.argv)
 }
 
 func TestFallbackListSkipsMakefile(t *testing.T) {

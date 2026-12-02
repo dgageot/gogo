@@ -508,7 +508,8 @@ func TestBuildEnvPreservesInputSlices(t *testing.T) {
 	dir := t.TempDir()
 	r := newTestRunner(t, &Config{Dir: dir}, dir)
 	r.BaseEnv = []string{"BASE=base", "PATH=/base"}
-	parentEnv := []string{"PARENT=parent", "PATH=/parent"}
+	// Replace PATH before adding a new key can reallocate the slice.
+	parentEnv := []string{"PATH=/parent", "PARENT=parent"}
 	task := &Task{Env: map[string]string{
 		"PATH": "$PATH:/task",
 		"COPY": "$BASE:$PARENT:$PATH",
@@ -519,5 +520,5 @@ func TestBuildEnvPreservesInputSlices(t *testing.T) {
 	assert.Equal(t, "/parent:/task", envValue(env, "PATH"))
 	assert.Equal(t, "base:parent:/parent:/task", envValue(env, "COPY"))
 	assert.Equal(t, []string{"BASE=base", "PATH=/base"}, r.BaseEnv)
-	assert.Equal(t, []string{"PARENT=parent", "PATH=/parent"}, parentEnv)
+	assert.Equal(t, []string{"PATH=/parent", "PARENT=parent"}, parentEnv)
 }
