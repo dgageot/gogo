@@ -2299,27 +2299,39 @@ func TestShellRunnerResolvesShellVariablesWithoutRunningRealShell(t *testing.T) 
 	assert.Equal(t, "echo v1.2.3", (*execs)[0].Command)
 }
 
-func TestPreconditionFailureStopsBeforeUpToDateCheck(t *testing.T) {
+func TestPreconditionStillRunsWhenSourcesAreUpToDate(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"main.go": "package main"})
-	tf := &Config{
-		Dir: dir,
-		Tasks: map[string]Task{
-			"build": {
-				Preconditions: []Precondition{{Sh: "false", Msg: "not ready"}},
-				Sources:       StringList{"*.go"},
-				Cmds:          []Cmd{{Cmd: "go build"}},
-			},
+	writeFiles(t, dir, map[string]string{"input.txt": "unchanged"})
+	runner := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
+		"build": {
+			Preconditions: []Precondition{{Sh: "check-ready", Msg: "not ready"}},
+			Sources:       StringList{"input.txt"},
+			Cmds:          []Cmd{{Cmd: "build"}},
 		},
-		DotenvVars: make(map[string]string),
-	}
-
-	runner := newTestRunner(t, tf, dir)
+	}}, dir)
+	ready := false
+	runner.ShellRunner = &fakeShellRunner{runFunc: func(cmd ShellCommand) error {
+		if cmd.Kind == ShellCommandPrecondition && !ready {
+			return assert.AnError
+		}
+		return nil
+	}}
 	execs := captureExecs(runner)
 
-	require.EqualError(t, runner.Run("build", ""), `task "build": not ready`)
+	require.EqualError(t, runner.RunContext(t.Context(), "build", ""), `task "build": not ready`)
 	assert.Empty(t, *execs)
 	assert.NoFileExists(t, checksumPath(dir, "build"))
+
+	ready = true
+	runner.ResetRan()
+	require.NoError(t, runner.RunContext(t.Context(), "build", ""))
+	require.Len(t, *execs, 1)
+	require.NotEmpty(t, readStoredChecksum(dir, "build"))
+
+	ready = false
+	runner.ResetRan()
+	require.EqualError(t, runner.RunContext(t.Context(), "build", ""), `task "build": not ready`)
+	assert.Len(t, *execs, 1)
 }
 
 func TestFlattenedTaskRunsFromRootDir(t *testing.T) {
@@ -2746,6 +2758,7 @@ func TestTaskIfDoesNotResolveEnvTemplateVars(t *testing.T) {
 	require.Len(t, runs, 1)
 	assert.Equal(t, ShellCommandCondition, runs[0].Kind)
 	assert.Equal(t, "{{.VALUE}}", envValue(runs[0].Env, "VALUE"))
+	assert.Empty(t, shell.outputsSnapshot(), "a skipped task must not evaluate shell vars")
 }
 
 func TestTaskIfRunsWhenConditionMet(t *testing.T) {
