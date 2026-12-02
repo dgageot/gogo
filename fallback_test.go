@@ -53,25 +53,54 @@ func only(name string) func(string) (string, error) {
 
 func TestFallbackDelegatesArguments(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		file     string
-		args     []string
-		wantTool string
-		wantArgs []string
+		name string
+		file string
+		args []string // passed to gogo
+		want []string // command gogo runs instead
 	}{
-		{name: "task", file: "Taskfile.yml", args: []string{"build"}, wantTool: "task", wantArgs: []string{"build"}},
-		{name: "mise", file: "mise.toml", args: []string{"build"}, wantTool: "mise", wantArgs: []string{"run", "build"}},
 		{
-			name: "make passes trailing args without a separator", file: "Makefile", wantTool: "make",
-			args: []string{"build", "FOO=bar", "--", "MODE=debug"}, wantArgs: []string{"build", "FOO=bar", "MODE=debug"},
+			name: "task",
+			file: "Taskfile.yml",
+			args: []string{"build"},
+			want: []string{"task", "build"},
 		},
-		{name: "foreign tool chooses its own default", file: "Taskfile.yml", wantTool: "task"},
 		{
-			name: "task forwards multiple tasks and CLI args", file: "Taskfile.yml", wantTool: "task",
-			args: []string{"build", "test", "--", "-v", "x y"}, wantArgs: []string{"build", "test", "--", "-v", "x y"},
+			name: "mise",
+			file: "mise.toml",
+			args: []string{"build"},
+			want: []string{"mise", "run", "build"},
 		},
-		{name: "task list", file: "Taskfile.yml", args: []string{"--list"}, wantTool: "task", wantArgs: []string{"--list"}},
-		{name: "mise list", file: "mise.toml", args: []string{"--list"}, wantTool: "mise", wantArgs: []string{"tasks", "ls"}},
+		{
+			name: "make passes trailing args without a separator",
+			file: "Makefile",
+			args: []string{"build", "FOO=bar", "--", "MODE=debug"},
+			want: []string{"make", "build", "FOO=bar", "MODE=debug"},
+		},
+		{
+			name: "foreign tool chooses its own default",
+			file: "Taskfile.yml",
+			want: []string{"task"},
+		},
+		{
+			name: "task forwards multiple tasks and CLI args",
+			file: "Taskfile.yml",
+			args: []string{"build", "test", "--", "-v", "x y"},
+			want: []string{"task", "build", "test", "--", "-v", "x y"},
+		},
+		// --list goes to the tool's own listing, so users get one listing
+		// UX whichever task file the project uses.
+		{
+			name: "task list",
+			file: "Taskfile.yml",
+			args: []string{"--list"},
+			want: []string{"task", "--list"},
+		},
+		{
+			name: "mise list",
+			file: "mise.toml",
+			args: []string{"--list"},
+			want: []string{"mise", "tasks", "ls"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -81,8 +110,7 @@ func TestFallbackDelegatesArguments(t *testing.T) {
 
 			app, _, _ := newTestApp(t, dir, tc.args...)
 			require.NoError(t, app.Run(t.Context()))
-			assert.Equal(t, tc.wantTool, fr.name)
-			assert.Equal(t, tc.wantArgs, append([]string(nil), fr.argv...))
+			assert.Equal(t, tc.want, append([]string{fr.name}, fr.argv...))
 			assert.Equal(t, dir, fr.dir)
 		})
 	}
