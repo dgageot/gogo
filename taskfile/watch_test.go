@@ -254,6 +254,9 @@ func TestWatchRejectsInvalidSourceGlob(t *testing.T) {
 	runner := newTestRunner(t, &Config{Dir: dir, Tasks: map[string]Task{
 		"build": {Sources: StringList{"[invalid"}, Cmds: []Cmd{{Cmd: "build"}}},
 	}}, dir)
+	// A forced task skips its own source check, so only Watch's snapshot
+	// can reject the glob before the command runs.
+	runner.Force = true
 	execs := captureExecs(runner)
 
 	synctest.Test(t, func(t *testing.T) {
